@@ -1,0 +1,232 @@
+name: Update kanjo
+
+# Renders Formula/kanjo.rb for the latest Kanjo release (or the version given by
+# hand) once the build provenance attestation of each archive shows that the
+# Kanjo release workflow built it from that tag on a GitHub-hosted runner, tests
+# the formula with brew on macOS and Linux, and commits it when it changed and
+# this is not a dry run. Uses only this repository's own GITHUB_TOKEN; see README.md.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Kanjo version, for example 0.2.0 (default: the latest release)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Verify, render and test only; commit nothing"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: update-kanjo
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: Kyotu-Technology/kanjo
+  # Releases before this one record the versioned Cellar path on Linux, so they
+  # are verified and tested in a dry run but never committed.
+  MIN_VERSION: "0.2.0"
+  # A version a release tag may carry; only a plain N.N.N is ever committed.
+  VERSION_RE: '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+
+jobs:
+  prepare:
+    name: Verify the release and render the formula
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      publish: ${{ steps.release.outputs.publish }}
+      changed: ${{ steps.render.outputs.changed }}
+      formula_sha256: ${{ steps.render.outputs.sha256 }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the release
+        id: release
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            tag=v${INPUT_VERSION#v}
+            if ! printf '%s\n' "$tag" | grep -Eqx "v$VERSION_RE"; then
+              echo "::error::the version input is not a version number such as 0.2.0"
+              exit 1
+            fi
+          else
+            tag=""
+          fi
+          info=$(gh release view ${tag:+"$tag"} --repo "$SOURCE_REPO" --json tagName,isPrerelease,isDraft --jq '.tagName, .isPrerelease, .isDraft')
+          { read -r tag; read -r prerelease; read -r draft; } <<EOF
+          $info
+          EOF
+          if ! printf '%s\n' "$tag" | grep -Eqx "v$VERSION_RE"; then
+            echo "::error::the release tag is not v followed by a version number"
+            exit 1
+          fi
+          version=${tag#v}
+          current=""
+          if [ -f Formula/kanjo.rb ]; then
+            current=$(sed -n 's|.*/releases/download/v\([^/]*\)/.*|\1|p' Formula/kanjo.rb | head -n 1)
+          fi
+          publish=true
+          reason=""
+          if [ "$DRY_RUN" = true ]; then
+            publish=false
+            reason="dry run"
+          elif [ "$prerelease" != false ] || [ "$draft" != false ] || ! printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            publish=false
+            reason="$version is a pre-release"
+          elif [ "$(printf '%s\n' "$MIN_VERSION" "$version" | sort -V | head -n 1)" != "$MIN_VERSION" ]; then
+            publish=false
+            reason="$version is older than $MIN_VERSION"
+          elif [ "$EVENT" = schedule ] && [ -n "$current" ] && [ "$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            publish=false
+            reason="$version is older than the formula's $current"
+          fi
+          if [ "$EVENT" = schedule ] && { [ "$version" = "$current" ] || [ "$publish" = false ]; }; then
+            echo "::notice::nothing to do for $version (formula at ${current:-none}${reason:+, $reason})"
+            version=""
+          elif [ "$EVENT" != schedule ] && [ "$publish" = false ] && [ "$DRY_RUN" != true ]; then
+            echo "::error::$reason; start the workflow with dry_run to test it"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+      - name: Download the archives and verify their attestations
+        if: steps.release.outputs.version != ''
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          dir="$RUNNER_TEMP/release"
+          targets="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl"
+          set -- --pattern SHA256SUMS
+          for target in $targets; do
+            set -- "$@" --pattern "kanjo-$VERSION-$target.tar.gz"
+          done
+          gh release download "v$VERSION" --repo "$SOURCE_REPO" --dir "$dir" "$@"
+          # --signer-workflow is a prefix match; --cert-identity is exact.
+          identity="https://github.com/$SOURCE_REPO/.github/workflows/release.yml@refs/tags/v$VERSION"
+          for target in $targets; do
+            gh attestation verify "$dir/kanjo-$VERSION-$target.tar.gz" --repo "$SOURCE_REPO" \
+              --cert-identity "$identity" --source-ref "refs/tags/v$VERSION" --deny-self-hosted-runners
+          done
+      - name: Render Formula/kanjo.rb
+        id: render
+        if: steps.release.outputs.version != ''
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/formula"
+          new="$RUNNER_TEMP/formula/kanjo.rb"
+          sh scripts/gen-formula.sh "$VERSION" "$RUNNER_TEMP/release" > "$new"
+          echo "sha256=$(sha256sum "$new" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          if [ -f Formula/kanjo.rb ] && cmp -s "$new" Formula/kanjo.rb; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          diff -u Formula/kanjo.rb "$new" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.release.outputs.version != ''
+        with:
+          name: formula
+          path: ${{ runner.temp }}/formula/kanjo.rb
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    name: Test on ${{ matrix.runner }}
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions: {}
+    env:
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: formula
+          path: ${{ runner.temp }}/formula
+      - name: Put Homebrew on PATH
+        if: runner.os == 'Linux'
+        run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+      - name: brew style, audit, install and test
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          brew --version
+          brew tap-new --no-git local/test
+          if brew help trust >/dev/null 2>&1; then
+            brew trust local/test
+          fi
+          cp "$RUNNER_TEMP/formula/kanjo.rb" "$(brew --repository local/test)/Formula/kanjo.rb"
+          brew style local/test/kanjo
+          brew audit --formula --strict local/test/kanjo
+          brew install --formula local/test/kanjo
+          brew test local/test/kanjo
+          "$(brew --prefix)/bin/kanjo" --version | grep -F "$VERSION"
+          brew uninstall --formula local/test/kanjo
+
+  commit:
+    name: Commit Formula/kanjo.rb
+    needs: [prepare, test]
+    if: >-
+      needs.prepare.outputs.version != '' && needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.changed == 'true' &&
+      !inputs.dry_run && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: formula
+          path: ${{ runner.temp }}/formula
+      - name: Commit through the contents API
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          FORMULA_SHA256: ${{ needs.prepare.outputs.formula_sha256 }}
+        run: |
+          new="$RUNNER_TEMP/formula/kanjo.rb"
+          path=Formula/kanjo.rb
+          if ! printf '%s\n' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' ||
+            [ "$(printf '%s\n' "$MIN_VERSION" "$VERSION" | sort -V | head -n 1)" != "$MIN_VERSION" ]; then
+            echo "::error::$VERSION may not be committed"
+            exit 1
+          fi
+          printf '%s  %s\n' "$FORMULA_SHA256" "$new" | sha256sum -c -
+          sha=""
+          if gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=main" --jq .sha > "$RUNNER_TEMP/sha" 2>/dev/null; then
+            sha=$(cat "$RUNNER_TEMP/sha")
+            gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/$path?ref=main" > "$RUNNER_TEMP/current.rb"
+            if cmp -s "$RUNNER_TEMP/current.rb" "$new"; then
+              echo "$path is already the formula of $VERSION"
+              exit 0
+            fi
+          fi
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/$path" \
+            -f message="kanjo $VERSION" -f branch=main -f content="$(base64 -w0 "$new")" ${sha:+-f sha="$sha"} \
+            --jq .commit.html_url
