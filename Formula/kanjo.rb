@@ -5,23 +5,23 @@ class Kanjo < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/Kyotu-Technology/kanjo/releases/download/v0.4.1/kanjo-0.4.1-aarch64-apple-darwin.tar.gz"
-      sha256 "b36340d18e479648ebb6e27956941eb231fcc82603da70290191c488b2578807"
+      url "https://github.com/Kyotu-Technology/kanjo/releases/download/v0.5.0/kanjo-0.5.0-aarch64-apple-darwin.tar.gz"
+      sha256 "25e86a7c7e392eb2fad6ce5b23f7d987beaa7e16d5409de799331a5888988d6f"
     end
     on_intel do
-      url "https://github.com/Kyotu-Technology/kanjo/releases/download/v0.4.1/kanjo-0.4.1-x86_64-apple-darwin.tar.gz"
-      sha256 "76b9d0a11180ed3c08040d21c228e4333c531472449354d166e016be22dce1c1"
+      url "https://github.com/Kyotu-Technology/kanjo/releases/download/v0.5.0/kanjo-0.5.0-x86_64-apple-darwin.tar.gz"
+      sha256 "df002f5075a85fba45ac90e6154bd261a34e498650a5400fbc918dfdfb93a0e3"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/Kyotu-Technology/kanjo/releases/download/v0.4.1/kanjo-0.4.1-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "2922fa51607399b31d4e4503bc795c0b3090ba94125f811d783f49d203fd11d8"
+      url "https://github.com/Kyotu-Technology/kanjo/releases/download/v0.5.0/kanjo-0.5.0-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "364387367ba05bbaab36fc07df0dfe61aa3135caeba224584117404e2714f841"
     end
     on_intel do
-      url "https://github.com/Kyotu-Technology/kanjo/releases/download/v0.4.1/kanjo-0.4.1-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "6bdbf0d62eabedce438ca76714fb4ac5e02bda8156d443cbb8d3221f7696193c"
+      url "https://github.com/Kyotu-Technology/kanjo/releases/download/v0.5.0/kanjo-0.5.0-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "8e78cec786c23611de97234ccef900b49f16eb0d994aef18a671ac805aa0a4c4"
     end
   end
 
